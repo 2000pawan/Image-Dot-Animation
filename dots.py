@@ -7,47 +7,63 @@ EFFECTS = ["swirl", "scatter", "rain", "burst"]
 
 
 class DotAnimation:
-    def __init__(self, rgb, dots=12_000, pitch=10, dot_size=0.9, brightness=1.3,
+    def __init__(self, rgb, dots=30_000, dot_size=1.0, brightness=1.1,
                  effect="swirl", seed=1):
         rng = np.random.default_rng(seed)
         h, w = rgb.shape[:2]
-        cols = max(2, int(round(np.sqrt(dots * w / h))))
-        rows = max(2, int(round(dots / cols)))
-        # Whole pixels per dot keeps every dot identical (no moire lines).
-        # Very large grids use a smaller pitch so the video stays manageable.
-        longest = max(cols, rows)
-        p = max(3, min(pitch, 2560 // longest), 1080 // longest)   # at least ~1080 px
-        self.w, self.h = cols * p // 2 * 2, rows * p // 2 * 2   # even sizes for video
-        self.pitch = p
+        # About 35% of big cells are split into 4 small dots: total = 2.05 x cells
+        cells = dots / 2.05
+        cols = max(2, int(round(np.sqrt(cells * w / h))))
+        rows = max(2, int(round(cells / cols)))
+        p = int(np.clip(round(1440 / max(cols, rows)), 8, 24)) // 2 * 2   # big dot spacing
+        self.w, self.h = cols * p, rows * p
         self.effect = effect
 
-        gx, gy = np.meshgrid(np.arange(cols), np.arange(rows))
-        self.target = (np.column_stack([gx.ravel(), gy.ravel()]) * p + p / 2).astype(np.float32)
-        # Shift every other row so it reads as dot art, not as square pixels
-        self.target[:, 0] += np.where(gy.ravel() % 2, p / 4, -p / 4)
+        # Gentle sharpening keeps eyes, hair and edges crisp
+        photo = cv2.resize(rgb, (self.w, self.h), interpolation=cv2.INTER_AREA)
+        soft = cv2.GaussianBlur(photo, (0, 0), p / 4)
+        photo = cv2.addWeighted(photo, 1.5, soft, -0.5, 0)
+
+        # Dim soft copy that shows between the dots once they have landed
+        self.backdrop = cv2.convertScaleAbs(cv2.GaussianBlur(photo, (0, 0), p / 3),
+                                            alpha=0.4)
+
+        # Find the most detailed cells
+        gray = cv2.cvtColor(photo, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        edges = np.hypot(cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1))
+        detail = cv2.resize(edges, (cols, rows), interpolation=cv2.INTER_AREA)
+        split = detail > max(np.quantile(detail, 0.65), 20)
+
+        def layer(mask, step):
+            """Dot centres and colours for the chosen cells of a grid."""
+            grid = cv2.resize(photo, (self.w // step, self.h // step),
+                              interpolation=cv2.INTER_AREA)
+            gy, gx = np.nonzero(mask)
+            xy = (np.column_stack([gx, gy]) + 0.5) * step
+            xy += rng.uniform(-0.08, 0.08, xy.shape) * step       # slightly hand-placed
+            return xy.astype(np.float32), grid[gy, gx]
+
+        fine = np.repeat(np.repeat(split, 2, axis=0), 2, axis=1)
+        layers = [(*layer(~split, p), p), (*layer(fine, p // 2), p // 2)]
+        self.target = np.vstack([xy for xy, _, _ in layers])
         self.count = len(self.target)
 
-        small = cv2.resize(rgb, (cols, rows), interpolation=cv2.INTER_AREA)
-        # Boost colours to make up for the black gaps between dots
-        self.colors = np.clip(small.reshape(-1, 3) * brightness, 0, 255).astype(np.uint8)
-
-        # Halftone look: bright areas get big dots, dark areas get small ones
-        light = self.colors @ np.array([0.299, 0.587, 0.114]) / 255
-        sizes = np.round((0.5 + 0.5 * light ** 0.6) * 8) / 8
-
         # Round, smooth-edged dots: shade each pixel by how much the dot covers it
-        sub = (np.arange(p * 8) + 0.5) / 8 - p / 2
-        dist = np.hypot(*np.meshgrid(sub, sub))
         self.stamps = []
-        for size in np.unique(sizes):
-            index = np.nonzero(sizes == size)[0]
-            inside = dist <= p * dot_size * size / 2
-            cover = inside.reshape(p, 8, p, 8).mean(axis=(1, 3))
+        first = 0
+        for xy, colors, step in layers:
+            index = np.arange(first, first + len(xy))
+            first += len(xy)
+            colors = np.clip(colors * brightness, 0, 255)
+            side = step + 4
+            sub = (np.arange(side * 8) + 0.5) / 8 - side / 2
+            inside = np.hypot(*np.meshgrid(sub, sub)) <= step * dot_size / 2
+            cover = inside.reshape(side, 8, side, 8).mean(axis=(1, 3))
             levels = np.round(cover * 4) / 4
             for level in np.unique(levels[levels > 0]):
-                shade = (self.colors[index] * level).astype(np.uint8)
-                offsets = [(x, y) for y, x in zip(*np.nonzero(levels == level))]
-                self.stamps.append((level, index, offsets, shade))
+                offsets = [(x - side // 2, y - side // 2)
+                           for y, x in zip(*np.nonzero(levels == level))]
+                self.stamps.append((level, index, offsets, colors.astype(np.uint8)))
         self.stamps.sort(key=lambda item: item[0])     # faint edges first
 
         n = self.count
@@ -78,17 +94,21 @@ class DotAnimation:
         return pos
 
     def frame(self, t):
-        frame = np.zeros((self.h, self.w, 3), np.uint8)
+        # The backdrop fades in while the last dots arrive
+        fade = float(np.clip((t - 0.6) / 0.4, 0, 1))
+        frame = cv2.convertScaleAbs(self.backdrop, alpha=fade)
         pos = self.positions(t)
-        # top-left corner of each dot
-        x = np.floor(pos[:, 0] - self.pitch / 2 + 0.5).astype(np.int32)
-        y = np.floor(pos[:, 1] - self.pitch / 2 + 0.5).astype(np.int32)
-        for _, index, offsets, shade in self.stamps:
+        x = np.floor(pos[:, 0]).astype(np.int32)
+        y = np.floor(pos[:, 1]).astype(np.int32)
+        for level, index, offsets, colors in self.stamps:
             sx, sy = x[index], y[index]
             for dx, dy in offsets:
                 px, py = sx + dx, sy + dy
                 ok = (px >= 0) & (px < self.w) & (py >= 0) & (py < self.h)
-                frame[py[ok], px[ok]] = shade[ok]
+                px, py, color = px[ok], py[ok], colors[ok]
+                if level < 1:           # blend soft edges with what is underneath
+                    color = (color * level + frame[py, px] * (1 - level)).astype(np.uint8)
+                frame[py, px] = color
         return frame
 
     def save_video(self, path, seconds=6, hold=2, fps=30, progress=None):
@@ -96,7 +116,7 @@ class DotAnimation:
         writer = imageio_ffmpeg.write_frames(
             path, (self.w, self.h), fps=fps, codec="libx264", quality=None,
             macro_block_size=2,
-            output_params=["-crf", "20", "-preset", "veryfast", "-movflags", "+faststart"])
+            output_params=["-crf", "18", "-preset", "veryfast", "-movflags", "+faststart"])
         writer.send(None)
         total = max(2, int(seconds * fps))
         try:
