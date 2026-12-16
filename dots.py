@@ -7,7 +7,7 @@ EFFECTS = ["swirl", "scatter", "rain", "burst"]
 
 
 class DotAnimation:
-    def __init__(self, rgb, dots=80_000, pitch=6, dot_size=0.8, brightness=1.3,
+    def __init__(self, rgb, dots=12_000, pitch=10, dot_size=0.9, brightness=1.3,
                  effect="swirl", seed=1):
         rng = np.random.default_rng(seed)
         h, w = rgb.shape[:2]
@@ -23,22 +23,32 @@ class DotAnimation:
 
         gx, gy = np.meshgrid(np.arange(cols), np.arange(rows))
         self.target = (np.column_stack([gx.ravel(), gy.ravel()]) * p + p / 2).astype(np.float32)
+        # Shift every other row so it reads as dot art, not as square pixels
+        self.target[:, 0] += np.where(gy.ravel() % 2, p / 4, -p / 4)
         self.count = len(self.target)
 
         small = cv2.resize(rgb, (cols, rows), interpolation=cv2.INTER_AREA)
         # Boost colours to make up for the black gaps between dots
         self.colors = np.clip(small.reshape(-1, 3) * brightness, 0, 255).astype(np.uint8)
 
-        # One round, smooth-edged dot: each pixel is shaded by how much the dot covers it
+        # Halftone look: bright areas get big dots, dark areas get small ones
+        light = self.colors @ np.array([0.299, 0.587, 0.114]) / 255
+        sizes = np.round((0.5 + 0.5 * light ** 0.6) * 8) / 8
+
+        # Round, smooth-edged dots: shade each pixel by how much the dot covers it
         sub = (np.arange(p * 8) + 0.5) / 8 - p / 2
-        inside = np.hypot(*np.meshgrid(sub, sub)) <= p * dot_size / 2
-        cover = inside.reshape(p, 8, p, 8).mean(axis=(1, 3))
-        levels = np.ceil(cover * 4 - 0.25) / 4          # quarter steps: 0.25 ... 1
-        self.stamp = []                                  # faintest pixels first
-        for level in sorted(set(levels[levels > 0])):
-            shade = (self.colors * level).astype(np.uint8)
-            offsets = [(x, y) for y, x in zip(*np.nonzero(levels == level))]
-            self.stamp.append((offsets, shade))
+        dist = np.hypot(*np.meshgrid(sub, sub))
+        self.stamps = []
+        for size in np.unique(sizes):
+            index = np.nonzero(sizes == size)[0]
+            inside = dist <= p * dot_size * size / 2
+            cover = inside.reshape(p, 8, p, 8).mean(axis=(1, 3))
+            levels = np.round(cover * 4) / 4
+            for level in np.unique(levels[levels > 0]):
+                shade = (self.colors[index] * level).astype(np.uint8)
+                offsets = [(x, y) for y, x in zip(*np.nonzero(levels == level))]
+                self.stamps.append((level, index, offsets, shade))
+        self.stamps.sort(key=lambda item: item[0])     # faint edges first
 
         n = self.count
         self.centre = np.array([self.w / 2, self.h / 2], np.float32)
@@ -73,11 +83,12 @@ class DotAnimation:
         # top-left corner of each dot
         x = np.floor(pos[:, 0] - self.pitch / 2 + 0.5).astype(np.int32)
         y = np.floor(pos[:, 1] - self.pitch / 2 + 0.5).astype(np.int32)
-        for offsets, colors in self.stamp:
+        for _, index, offsets, shade in self.stamps:
+            sx, sy = x[index], y[index]
             for dx, dy in offsets:
-                px, py = x + dx, y + dy
+                px, py = sx + dx, sy + dy
                 ok = (px >= 0) & (px < self.w) & (py >= 0) & (py < self.h)
-                frame[py[ok], px[ok]] = colors[ok]
+                frame[py[ok], px[ok]] = shade[ok]
         return frame
 
     def save_video(self, path, seconds=6, hold=2, fps=30, progress=None):
