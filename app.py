@@ -16,12 +16,12 @@ st.write("Upload 1 or 2 photos and watch them rebuild from thousands of tiny dot
 
 with st.sidebar:
     st.header("Settings")
-    dots = st.slider("Number of dots", 5_000, 60_000, 12_000, 1_000,
-                     help="Fewer dots look more dotted, more dots look more like the photo")
+    dots = st.slider("Number of dots", 10_000, 100_000, 30_000, 5_000,
+                     help="More dots look more realistic, fewer look more dotted")
     effect = st.selectbox("Effect", EFFECTS, format_func=str.title)
-    dot_size = st.slider("Dot size", 0.6, 1.1, 0.9, 0.05,
+    dot_size = st.slider("Dot size", 0.7, 1.2, 1.0, 0.05,
                          help="Smaller values leave wider gaps between dots")
-    brightness = st.slider("Brightness", 1.0, 1.6, 1.3, 0.05)
+    brightness = st.slider("Brightness", 1.0, 1.6, 1.1, 0.05)
     seconds = st.slider("Animation length (seconds)", 3, 10, 6)
 
 with st.sidebar:
