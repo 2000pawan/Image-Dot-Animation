@@ -20,7 +20,7 @@ st.markdown(
              background: #0e1117; color: #bbb; border-top: 1px solid #333;}
     .block-container {padding-bottom: 5rem;}
     </style>
-    <div class="footer">Developed by <b>@pawan yadav</b> &nbsp;|&nbsp;
+    <div class="footer">Developed by <b>PAWAN YADAV</b> &nbsp;|&nbsp;
     &copy; 2026 All rights reserved by <b>Vayu Yadav</b></div>
     """,
     unsafe_allow_html=True,
