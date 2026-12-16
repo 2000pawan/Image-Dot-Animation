@@ -11,6 +11,21 @@ from combine import LAYOUTS, combine
 from dots import EFFECTS, DotAnimation
 
 st.set_page_config(page_title="Dot Animation", page_icon="✨", layout="wide")
+# Fixed footer: placed before any st.stop() so it always shows
+st.markdown(
+    """
+    <style>
+    .footer {position: fixed; left: 0; bottom: 0; width: 100%; z-index: 999999;
+             padding: 8px; text-align: center; font-size: 13px;
+             background: #0e1117; color: #bbb; border-top: 1px solid #333;}
+    .block-container {padding-bottom: 5rem;}
+    </style>
+    <div class="footer">Developed by <b>@pawan yadav</b> &nbsp;|&nbsp;
+    &copy; 2026 All rights reserved by <b>Vayu Yadav</b></div>
+    """,
+    unsafe_allow_html=True,
+)
+
 st.title("✨ Photo to Dot Animation")
 st.write("Upload 1 or 2 photos and watch them rebuild from thousands of tiny dots.")
 
